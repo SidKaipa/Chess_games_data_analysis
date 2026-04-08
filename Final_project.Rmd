@@ -1,0 +1,148 @@
+---
+title: 'Final Project:  Chess Games Analysis'
+output: html_document
+---
+1. load the data and basic inspection
+```{r}
+library(dplyr)
+library(gtsummary)
+library(gt)
+library(ggplot2)
+library(caret)
+library(ranger)
+library(pROC)
+games <- read.csv("/Users/roopadilip/Desktop/UCSF_projects/Winter/DataSci216/Final Project/games.csv")
+colSums(is.na(games))
+```
+
+2. Remove columns that are not of interest
+ ```{r}
+games <- games %>%
+    select(-rated, -id, -created_at, -last_move_at, -white_id, -black_id, -increment_code, -created_at, -opening_name, -opening_ply)
+ ```
+
+3. Categorize variables properly
+
+ ```{r}
+games <- games %>%
+  mutate(white_skill_level = case_when(
+    white_rating < 1000 ~ "F",
+    white_rating >= 1000 & white_rating < 1200 ~ "E",
+    white_rating >= 1200 & white_rating < 1400 ~ "D",
+    white_rating >= 1400 & white_rating < 1600 ~ "C",
+    white_rating >= 1600 & white_rating < 1800 ~ "B",
+    white_rating >= 1800 & white_rating < 2000 ~ "A",
+    white_rating >= 2000 & white_rating < 2200 ~ "Expert",
+    white_rating >= 2200 & white_rating < 2400 ~ "National Master",
+    white_rating >= 2400 & white_rating < 2500 ~ "International Master",
+    white_rating >= 2500 ~ "Grandmaster"
+  ))
+
+games <- games %>%
+  mutate(black_skill_level = case_when(
+    black_rating < 1000 ~ "F",
+    black_rating >= 1000 & black_rating < 1200 ~ "E",
+    black_rating >= 1200 & black_rating < 1400 ~ "D",
+    black_rating >= 1400 & black_rating < 1600 ~ "C",
+    black_rating >= 1600 & black_rating < 1800 ~ "B",
+    black_rating >= 1800 & black_rating < 2000 ~ "A",
+    black_rating >= 2000 & black_rating < 2200 ~ "Expert",
+    black_rating >= 2200 & black_rating < 2400 ~ "National Master",
+    black_rating >= 2400 & black_rating < 2500 ~ "International Master",
+    black_rating >= 2500 ~ "Grandmaster"
+  ))
+games <- games %>%
+  mutate(eco = case_when(
+    startsWith(opening_eco,"A")  ~ "Flank",
+    startsWith(opening_eco,"B")  ~ "Semi-Open",
+    startsWith(opening_eco,"C")  ~ "Open",
+    startsWith(opening_eco,"D")  ~ "Closed and Semi-Closed",
+    startsWith(opening_eco,"E")  ~ "Indian Defenses"
+  ))
+
+games$victory_status <- as.factor(games$victory_status)
+games$winner <- as.factor(games$winner)
+games <- games %>%
+    select(-turns, -white_rating, -black_rating, -opening_eco, -moves, -winner)
+ ```
+
+elo rating explanation: https://www.uscfsales.com/blogs/chess-matches/understanding-the-uscf-chess-rating-system?srsltid=AfmBOorwk8GFOi5JxtbrRRCSyNFJ0y-BDjYJ_T-Zt-iuJdCRd-am7uqw
+
+eco explanation: https://www.hiarcs.com/hce-manual/mac/ECOopeningnaming.html#:~:text=For%20reference%20here%20is%20an%20overview%20of,and%20semi%2Dclosed%20games.%20*%20E00%2DE99:%20Indian%20defences.
+
+4. Initial Figures
+
+Table 1
+```{r}
+table1 <- games %>%
+  select(victory_status, white_skill_level, black_skill_level, eco) %>%
+  tbl_summary(by = victory_status) %>%
+  add_overall()
+
+table1 %>%
+  as_gt() %>%
+  gtsave(filename = "/Users/roopadilip/Desktop/UCSF_projects/Winter/DataSci216/Final Project/chess_table1.png")
+```
+
+Tables
+```{r}
+table(games$eco, games$victory_status)
+table(games$victory_status, games$white_skill_level)
+table(games$victory_status, games$black_skill_level)
+```
+
+5. Separating trainging and testing data
+
+```{r}
+set.seed(100)
+train_index <- createDataPartition(games$victory_status, p = 0.7, list=FALSE)
+train_data <- games[train_index, ]
+test_data <- games[-train_index, ]
+```
+
+6. Proportion tables of the training and testing data
+
+```{r}
+prop.table(table(train_data$eco, train_data$victory_status))
+prop.table(table(test_data$eco, test_data$victory_status))
+```
+
+7. Random forest regression model
+
+```{r}
+train_data_balanced <- downSample(x = train_data[, c("white_skill_level", "black_skill_level", "eco")],
+                                  y = train_data$victory_status)
+forest_model <- ranger(
+    formula = Class ~ eco + white_skill_level + black_skill_level,
+    data = train_data_balanced, 
+    importance = "impurity", 
+    probability = TRUE
+    )
+print(forest_model)
+```
+
+8. How well does the model work?
+
+```{r}
+prediction <- predict(forest_model, data = test_data)
+prob <- prediction$predictions
+predicted_labels <- colnames(prob)[apply(prob, 1, which.max)]
+conf_matrix <- table(Actual = test_data$victory_status, Predicted = predicted_labels)
+sum(diag(conf_matrix)) / sum(conf_matrix) #this is the accuracy of the models
+importance(forest_model)
+```
+
+9. Predict using the model
+
+```{r}
+new_game = data.frame(victory_status = "mate", white_skill_level = "B",black_skill_level = "D",eco = "Semi-Open")
+pred_game <- predict(forest_model, data = new_game)
+print(pred_game$predictions)
+```
+
+10. Barplot
+
+```{r}
+imp_order <- sort(importance(forest_model), decreasing = TRUE)
+barplot(imp_order, las = 2, cex.names = 0.6, ylab = "Importance", col = "forestgreen", main = "Variable Importance")
+```
